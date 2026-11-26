@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-from odoo import models, fields, _
+from odoo import api, models, fields, _
 from odoo.exceptions import UserError
 import json
 import time
@@ -42,6 +42,40 @@ class PosPayment(models.Model):
     # to return our hobex_* fields would *restrict* the loaded fields and
     # drop pos_order_id et al. The hobex_* fields are stored on the model,
     # so the default "all fields" behaviour already includes them.
+
+    # Weber 26.11.2026: die Kartendaten stehen nur in hobex_*; Odoo-Standard (card_type/card_brand/card_no)
+    # blieb leer, damit fehlten sie in Kassa-Ansicht, Berichten und Buchhaltung. Beim Anlegen/Schreiben
+    # aus den hobex_*-Werten nachziehen, ohne vorhandene Standardwerte zu ueberschreiben.
+    @api.model
+    def _hobex_card_vals(self, vals, record=None):
+        def get(k):
+            return vals.get(k) if k in vals else (record[k] if record else False)
+        out = {}
+        issuer, brand, number = get('hobex_cardIssuer'), get('hobex_brand'), get('hobex_cardNumber')
+        if issuer and not get('card_type'):
+            out['card_type'] = issuer
+        if brand and not get('card_brand'):
+            out['card_brand'] = brand
+        if number and not get('card_no'):
+            out['card_no'] = str(number)[-4:]
+        return out
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        for vals in vals_list:
+            vals.update(self._hobex_card_vals(vals))
+        return super().create(vals_list)
+
+    def write(self, vals):
+        if any(k in vals for k in ('hobex_cardIssuer', 'hobex_brand', 'hobex_cardNumber')):
+            for rec in self:
+                extra = rec._hobex_card_vals(vals, rec)
+                if extra:
+                    super(PosPayment, rec).write(dict(vals, **extra))
+                else:
+                    super(PosPayment, rec).write(vals)
+            return True
+        return super().write(vals)
 
     def hobex_refund(self):
         """Book a standalone credit (Gutschrift) for this payment.
